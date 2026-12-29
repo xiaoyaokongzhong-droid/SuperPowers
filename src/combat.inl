@@ -57,14 +57,13 @@ void combat(bool modifier) {
                 continue;
             }
             const int32_t hp = inv.call<int32_t>(ENTITY::GET_ENTITY_HEALTH, n.entity);
-            const bool hp_loss = impact::observe(punch_hp, seen, n.entity, hp, armed);
+
             const bool is_ped = inv.call<bool>(ENTITY::IS_ENTITY_A_PED, n.entity);
             auto pending = std::find_if(punch_contacts.begin(), punch_contacts.end(),
                                         [&](const auto& hit) { return same_ent(hit.entity, n.entity); });
-            if (is_ped && !hp_loss && pending == punch_contacts.end())
-                continue;
             const bool by_me =
                 inv.call<bool>(ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY, n.entity, ped, true, false);
+            const bool hp_loss = impact::observe(punch_hp, seen, n.entity, hp, armed, by_me);
             const bool is_target = melee_target.valid() && same_ent(melee_target, n.entity);
             const bool shot = now - last_shot_at <= 0.5;
             if (!is_ped) {
@@ -82,7 +81,9 @@ void combat(bool modifier) {
                     continue;
             } else {
                 double deadline = pending == punch_contacts.end() ? -1 : pending->deadline;
-                const bool contact = impact::ped_contact(
+                const bool damageEdge = armed && !shot && in_melee && is_target &&
+                                        impact::fresh_melee_damage(punch_hp, n.entity, by_me);
+                const bool matchedHealth = impact::ped_contact(
                     armed, shot, hp_loss, by_me && (in_melee || is_target || n.dist < 3.f), now, deadline);
                 if (pending != punch_contacts.end()) {
                     if (deadline < now)
@@ -92,7 +93,7 @@ void combat(bool modifier) {
                 } else if (deadline >= now) {
                     punch_contacts.push_back({n.entity, deadline});
                 }
-                if (!contact)
+                if (!matchedHealth && !damageEdge)
                     continue;
             }
             bool already = false;

@@ -37,13 +37,18 @@ template <class Inv> bool paired(const Inv& inv, vise::NativeHandle me, vise::Na
 }
 
 // Record normal punches too, so pressing the modifier after a hit cannot replay it.
-using HealthSamples = std::vector<std::pair<vise::NativeHandle, int32_t>>;
+struct HealthSample {
+    vise::NativeHandle entity;
+    int32_t hp;
+    bool byPlayer;
+};
+using HealthSamples = std::vector<HealthSample>;
 inline bool observe(const HealthSamples& previous, HealthSamples& seen, vise::NativeHandle e, int32_t hp,
-                    bool armed) {
-    seen.emplace_back(e, hp);
+                    bool armed, bool byPlayer = false) {
+    seen.push_back({e, hp, byPlayer});
     if (!armed)
         return false;
-    for (const auto& [other, old_hp] : previous) {
+    for (const auto& [other, old_hp, byPlayerBefore] : previous) {
         if (other.lo == e.lo && other.hi == e.hi)
             return hp < old_hp;
     }
@@ -52,6 +57,13 @@ inline bool observe(const HealthSamples& previous, HealthSamples& seen, vise::Na
 
 // A short-lived sample joins the hit and its attribution if the game updates
 // them on different ticks. Only an armed health drop can start the window.
+inline bool fresh_melee_damage(const HealthSamples& previous, vise::NativeHandle entity, bool byPlayer) {
+    if (!byPlayer) return false;
+    for (const auto& sample : previous)
+        if (sample.entity == entity) return !sample.byPlayer;
+    return false;
+}
+
 struct PedContact {
     vise::NativeHandle entity;
     double deadline;

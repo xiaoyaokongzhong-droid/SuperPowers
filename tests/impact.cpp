@@ -187,6 +187,10 @@ int main() {
     assert(!impact::ped_contact(true, false, true, false, 3.0, deadline));
     assert(!impact::ped_contact(true, false, false, true, 3.2, deadline));
     impact::HealthSamples prev, next;
+    assert(!impact::fresh_melee_damage(prev, start.entity, true));
+    assert(!impact::observe(prev, next, start.entity, 100, false));
+    assert(impact::fresh_melee_damage(next, start.entity, true));
+    next.clear();
     auto tick = [&](int hp, bool hold) {
         next.clear();
         bool trigger = impact::observe(prev, next, start.entity, hp, hold);

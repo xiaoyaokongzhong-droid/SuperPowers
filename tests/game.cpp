@@ -37,12 +37,15 @@ struct Scene {
     uint64_t controlled = 1;
     bool homeDamageFlag = false, hostDamageFlag = false;
     bool cop = false, dispatched = false;
+    bool driving = false, cruising = false, siren = false;
     bool simulateFight = false, deadHost = false;
     int redirects = 0, disengages = 0;
     std::array<uint64_t, 7> pedestrians{};
     int homeWanted = 1, hostWanted = 0;
     int relocated = 0, launches = 0, deferred = 0;
     bool collisionReady = false;
+    bool buddy = false, buddyOwnedByHost = false;
+    int removed = 0, blips = 0, meleeInputs = 0;
     static vise_status_t dispatch(void* ctx, uint64_t id, vise_native_ctx_v1* c) {
         auto& s = *static_cast<Scene*>(ctx);
         c->return_count = 1;
@@ -55,9 +58,42 @@ struct Scene {
                 id == PERSCHAR::_GET_PERSCHAR_PED_INDEX ? 1 : c->args[0] == 1 ? 11 : 0;
             return VISE_OK;
         }
-        if (id == PED::_IS_PED_A_COP || id == PED::_IS_PED_RESPONDING_TO_ANY_EVENT) {
+        if (id == PED::_ARE_BOTH_PEDS_IN_SAME_BUDDY_GROUP) c->returns[0] = s.buddy;
+        if (id == PED::_BUDDY_REMOVE_PED) {
+            const bool homeFirst = c->args[0] == 1 && c->args[2] == 3;
+            const bool hostFirst = c->args[0] == 3 && c->args[2] == 1;
+            assert(homeFirst || hostFirst);
+            if ((!s.buddyOwnedByHost && homeFirst) || (s.buddyOwnedByHost && hostFirst)) {
+                ++s.removed;
+                s.buddy = false;
+            }
+        }
+        if (id == PED::_CLEAR_BUDDY_BLIP) { assert(c->args[0] == 3); ++s.blips; }
+        if (id == PAD::ENABLE_CONTROL_ACTION) ++s.meleeInputs;
+        if (id == PED::_IS_PED_A_COP || id == PED::IS_PED_RESPONDING_TO_THREAT) {
             c->returns[0] = id == PED::_IS_PED_A_COP ? s.cop : s.dispatched;
             return VISE_OK;
+        }
+        if (s.driving) {
+            if (id == ENTITY::IS_ENTITY_A_VEHICLE || id == ENTITY::IS_ENTITY_A_PED) {
+                c->returns[0] = c->args[0] == (id == ENTITY::IS_ENTITY_A_VEHICLE ? 6 : 3);
+                return VISE_OK;
+            }
+            if (id == VEHICLE::GET_PED_IN_VEHICLE_SEAT || id == PED::GET_VEHICLE_PED_IS_USING) {
+                c->return_count = 2;
+                c->returns[0] = id == VEHICLE::GET_PED_IN_VEHICLE_SEAT ? 3 : 6;
+                c->returns[1] = 0;
+                return VISE_OK;
+            }
+            if (id == VEHICLE::IS_VEHICLE_SIREN_ON) c->returns[0] = s.siren;
+            if (id == PED::_IS_PED_RESPONDING_TO_ANY_EVENT || id == ENTITY::IS_ENTITY_ATTACHED ||
+                id == PED::IS_PED_IN_ANY_VEHICLE) c->returns[0] = 1;
+            if (id == TASK::TASK_VEHICLE_DRIVE_WANDER) s.cruising = true;
+        }
+        if (id == ENTITY::GET_LAST_ENTITY_TO_DAMAGE_ENTITY) {
+            c->return_count = 2;
+            c->returns[0] = s.homeDamageFlag && s.buddy ? 7 : 0;
+            c->returns[1] = 0;
         }
         if (id == ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED) {
             c->returns[0] = c->args[0] == 1 ? s.homeDamageFlag : s.hostDamageFlag;
@@ -85,12 +121,24 @@ struct Scene {
             c->returns[0] = s.deadHost;
             return VISE_OK;
         }
+        if (id == LAW::_GET_LAW_FACTION_OF_PED) {
+            c->returns[0] = 12;
+            return VISE_OK;
+        }
+        if (id == LAW::_GET_RECOGNITION_STATE_FOR_PED_IDENTITY ||
+            id == LAW::_GET_RECOGNITION_STATE_FOR_PED_APPEARANCE ||
+            id == LAW::_GET_RECOGNITION_STATE_FOR_PED_VEHICLE) {
+            assert(c->arg_count == 7 && c->args[0] == 1 && c->args[2] == 12);
+            c->returns[0] = 42;
+            return VISE_OK;
+        }
         if (id == PLAYER::GET_PLAYER_WANTED_LEVEL) {
             c->returns[0] = c->args[0] == 1 ? s.homeWanted : s.hostWanted;
             return VISE_OK;
         }
         if (id == PLAYER::SET_PLAYER_WANTED_LEVEL) {
-            (c->args[0] == 1 ? s.homeWanted : s.hostWanted) = int(c->args[2]);
+            assert(c->args[0] == 1);
+            s.homeWanted = int(c->args[2]);
             return VISE_OK;
         }
         if (id == PLAYER::_CHANGE_PLAYER_TO_PED) {
@@ -321,7 +369,27 @@ int main() {
         return VISE_OK;
     };
     api.invoke_native = Scene::dispatch;
-    for (int exit = 0; exit < 5; ++exit) {
+    for (bool aimAtCar : {true, false}) {
+        Scene scene;
+        Game game;
+        api.ctx = &scene;
+        game.inv.bind(&api);
+        game.ped = {1, 0};
+        scene.driving = scene.cop = scene.siren = true;
+        scene.population = 6;
+        scene.target = aimAtCar ? H{6, 0} : H{3, 0};
+        scene.block = true;
+        game.cast(Soul);
+        assert(scene.controlled == 1 && game.notice == "高度紧张，无法上身");
+        scene.siren = false;
+        game.cast(Soul);
+        assert(scene.controlled == 3);
+        game.updateSoul();
+        game.updateSoul(true);
+        game.updateSoul();
+        assert(scene.controlled == 1 && scene.cruising);
+    }
+    for (int exit = 0; exit < 6; ++exit) {
         Scene scene;
         Game game;
         api.ctx = &scene;
@@ -340,6 +408,8 @@ int main() {
             assert(scene.controlled == 1 && game.notice == "高度紧张，无法上身");
             scene.dispatched = false;
         }
+        scene.buddy = exit == 4;
+        scene.buddyOwnedByHost = exit == 0;
         scene.homeDamageFlag = exit == 3;
         game.startSoul({3,0});
         assert(scene.controlled == 3);
@@ -347,17 +417,34 @@ int main() {
         scene.simulateFight = true;
         game.updateSoul();
         assert(game.soul.phase == Game::Possession::Active);
+        for (auto state : game.soul.original.states) assert(state == 42);
+        game.enableSoulMelee();
+        assert(scene.meleeInputs == 4);
+        scene.buddy = true;
         scene.hostWanted = 3;
         game.soul.record = {};
         scene.deadHost = exit == 2;
         if (exit == 3) --scene.hp;
-        if (exit == 4) scene.homeDamageFlag = true;
+        if (exit >= 4) scene.homeDamageFlag = true;
+        if (exit == 5) scene.buddy = false;
         game.now = exit == 1 ? 20.1 : 1.;
         game.updateSoul(exit == 0);
+        if (exit == 5) {
+            assert(scene.controlled == 3 && !game.soul.homeHit);
+            game.updateSoul(true);
+        }
         assert(scene.controlled == 1);
         game.updateSoul();
         assert(game.soul.phase == Game::Possession::Idle);
-        if (exit >= 3) assert(game.notice == "本体受击，已返回");
+        if (exit == 0 || exit == 4) {
+            scene.buddy = true;
+            game.now += .4;
+            game.updateSoul();
+            game.enableSoulMelee();
+            assert(scene.meleeInputs == 4);
+            assert(scene.removed == (exit == 0 ? 2 : 0) && scene.blips == scene.removed);
+        }
+        if (exit == 3 || exit == 4) assert(game.notice == "本体受击，已返回");
         assert(scene.homeWanted == 1 && scene.hostWanted == 3);
         assert(scene.deadHost ? scene.disengages == 1 : scene.redirects == 1);
     }
@@ -489,7 +576,9 @@ int main() {
         g.now = 4;
         g.update_hold();
         assert(s.gravity && g.floating.empty());
+        s.person = true;
         g.cast(Soul);
+        s.person = false;
         assert(g.soul.phase == Game::Possession::Idle && !s.fixed);
         g.cleanup();
         g.grab();

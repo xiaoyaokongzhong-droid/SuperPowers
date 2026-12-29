@@ -243,6 +243,7 @@ struct Plugin : Game {
                 for (int groupId : {0, 2})
                     inv.invoke_void(PAD::DISABLE_CONTROL_ACTION, groupId, vise::game::joaat32(action), true);
             }
+            if (!open) enableSoulMelee();
             if (bound(cfg.ability) || bound(cfg.alternate) ||
                 (cfg.standard && pad.chord(Pad::wheelMask)))
                 updateSoul(true);
@@ -512,7 +513,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         p->storage.load(p->cfg);
         p->jetAudio.gain = std::clamp(int(p->storage.get(L"settings.ini", "JetVolume", 65)), 0, 100) * .01f;
         p->inv.bind(host);
-        vise::fill_info(info, "SuperPowers", "0.5.4", "SuperPowers contributors");
+        vise::fill_info(info, "SuperPowers", "0.5.5", "SuperPowers contributors");
         p->hud.start();
         p->hudAvailable = host->unregister_hud && api.register_hud(draw, p.get(), &p->hudHandle) == VISE_OK;
         auto result = api.register_tick(step, p.get(), &p->tickHandle);
@@ -524,7 +525,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         }
         if (p->hudAvailable && p->storage.get(L"settings.ini", "DirectComposition", 1))
             p->hud.enableComposition();
-        p->record(p->hudAvailable ? "SuperPowers 0.5.4 ready" : "HUD unavailable, wheel selection disabled");
+        p->record(p->hudAvailable ? "SuperPowers 0.5.5 ready" : "HUD unavailable, wheel selection disabled");
         active = std::move(p);
         return VISE_OK;
     } catch (...) {
