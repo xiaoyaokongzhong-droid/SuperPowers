@@ -1,0 +1,7 @@
+build/
+dist/
+.vs/
+*.log
+*.user
+__pycache__/
+
