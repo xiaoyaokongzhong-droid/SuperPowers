@@ -16,7 +16,7 @@ inline void drawPanel(Bitmap& bmp, Config c, Panel panel, bool field, bool ignit
     box(10, 8, 748, 752, Color(255, 11, 22, 35));
     box(10, 8, 748, 4, mint);
     text("SUPERPOWERS", 34, 24, 30, ice, true);
-    text("0.5.5    /    单机模式", 566, 34, 17, mint);
+    text("0.5.6    /    单机模式", 566, 34, 17, mint);
     constexpr const char* tabs[] = {"功能总览", "快捷键", "轮盘布局", "能力参数", "定点爆破"};
     for (int i = 0; i < 5; ++i) {
         int x = 34 + 141 * i;

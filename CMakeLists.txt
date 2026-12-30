@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(SuperPowers VERSION 0.5.5 LANGUAGES CXX)
+project(SuperPowers VERSION 0.5.6 LANGUAGES CXX)
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
  message(FATAL_ERROR "Use MSVC x64")
 endif()

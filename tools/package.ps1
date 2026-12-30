@@ -1,7 +1,7 @@
 $ErrorActionPreference='Stop'
 $project=Split-Path $PSScriptRoot
 Set-Location $project
-$dir=Join-Path $project 'dist/SuperPowers-0.5.5-win64'
+$dir=Join-Path $project 'dist/SuperPowers-0.5.6-win64'
 [IO.Directory]::CreateDirectory("$dir/plugins/SuperPowers")|Out-Null
 Copy-Item -LiteralPath 'build/Release/SuperPowers.asi' -Destination "$dir/plugins/SuperPowers.asi" -Force
 foreach($f in 'settings.ini','keybinds.ini','wheel.ini'){Copy-Item -LiteralPath "config/$f" -Destination "$dir/plugins/SuperPowers/$f" -Force}
@@ -21,7 +21,7 @@ if([IO.File]::Exists("$dir.zip")){[IO.File]::Replace($tmp,"$dir.zip","$dir.prev"
 Write-Host "$dir.zip  ASI SHA256 $sum"
 
 # The public release merges directly into the runner's plugins directory.
-$drop=Join-Path $project 'dist/SuperPowers-0.5.5.zip'
+$drop=Join-Path $project 'dist/SuperPowers-0.5.6.zip'
 $tmp="$drop-$([guid]::NewGuid().ToString('N')).zip"
 Add-Type -AssemblyName System.IO.Compression
 $zip=[IO.Compression.ZipFile]::Open($tmp,[IO.Compression.ZipArchiveMode]::Create)

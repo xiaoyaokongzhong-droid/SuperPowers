@@ -11,6 +11,8 @@ inline constexpr Phrase phrases[] = {
     {"反重力", "Gravity"},
     {"灵魂入侵", "Possession"}, {"附身行人 20 秒，再按返回", "Control a pedestrian for 20s"},
     {"灵魂入侵 · 20 秒，再按返回", "Possession: 20s, cast again to return"},
+    {"超范围，已返回", "Out of range. Returned to your body."},
+    {"目标超范围", "Target is out of range."},
     {"本体受击，已返回", "Your body was hit. Possession ended."},
     {"已返回本体", "Back in your body"}, {"接管未生效", "Possession failed"},
     {"游戏已切换角色", "Character changed by game"}, {"剧情或场景角色无法接管", "Cannot possess scripted actors"},

@@ -5,7 +5,7 @@ $dir=Join-Path $project ('build/package test '+[guid]::NewGuid().ToString('N'))
 $runner=Join-Path $dir 'test runner'
 [IO.Directory]::CreateDirectory($runner)|Out-Null
 [IO.File]::WriteAllText("$runner/vise_core.dll",'test fixture')
-Expand-Archive -LiteralPath "$project/dist/SuperPowers-0.5.5-win64.zip" -DestinationPath "$dir/package"
+Expand-Archive -LiteralPath "$project/dist/SuperPowers-0.5.6-win64.zip" -DestinationPath "$dir/package"
 $installer=Join-Path $dir 'package/install.ps1'
 $plugin=Join-Path $runner 'plugins/SuperPowers.asi'
 $settings=Join-Path $runner 'plugins/SuperPowers/settings.ini'
@@ -33,7 +33,7 @@ if((Get-FileHash -LiteralPath $settings).Hash -ne $custom){throw 'Settings lost'
 if((Get-FileHash -LiteralPath $plugin).Hash -ne $expected){throw 'Reinstall failed'}
 Write-Host 'PASS: package extraction, install, preserved settings, upgrade backup, disable and reinstall.'
 # Exercise the actual public ZIP, including first launch and a second extraction.
-$drop=Join-Path $project 'dist/SuperPowers-0.5.5.zip'
+$drop=Join-Path $project 'dist/SuperPowers-0.5.6.zip'
 $public=Join-Path $dir 'VODKA plugins'
 Expand-Archive -LiteralPath $drop -DestinationPath $public
 $homeDir=Join-Path $public 'plugins'

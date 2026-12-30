@@ -21,16 +21,25 @@ void logRecognition(std::string_view stage, const Recognition& snapshot) {
         msg += value ? " " + std::to_string(*value) : " unavailable";
     trace(msg);
 }
+struct HostAlly {
+    H actor{}, party{};
+    uint64_t model = 0;
+    bool ordinary = false, redirected = false;
+};
 struct Possession {
     enum Phase { Idle, Entering, Active, Returning } phase = Idle;
     H home{}, host{}, record{};
     std::vector<H> companions;
+    std::vector<HostAlly> hostAllies;
     H hostGroup{};
     bool unrelated = false, homeHadBuddyGroup = true;
     uint64_t hostModel = 0;
     uint32_t relationship = 0, defaultRelationship = 0;
     static constexpr int meleeFlags[] = {25, 131, 724};
     std::array<bool, 3> originalFlags{};
+    uint64_t homeBlocked = 0, originalBlocked = 0, changedActions = 0;
+    uint32_t homeStyle = 0, hostStyle = 0;
+    bool changedStyle = false, checkedMelee = false;
     bool parked = false;
     double nextStand = 0;
     uint32_t character = 0;
@@ -39,7 +48,9 @@ struct Possession {
     Recognition original;
     std::optional<std::array<int, 2>> lastIncidents;
     double deadline = 0, retry = 0, sample = 0;
-    bool cancelEntry = false, homeHit = false;
+    static constexpr float maxDistance = 45.f;
+    V origin{};
+    bool cancelEntry = false, homeHit = false, outOfRange = false;
     std::optional<int> health;
     std::optional<H> lastDamageSource;
     std::array<std::optional<bool>, 2> damageFlags{};
@@ -56,7 +67,56 @@ struct ReleasedHost {
     H home{}, host{};
     double next = 0, until = 0;
     bool homeHadBuddyGroup = true;
+    std::vector<HostAlly> allies;
 } released;
+
+void rememberHostAllies() {
+    auto& s = soul;
+    auto remember = [&](H actor) {
+        if (actor == s.home || actor == s.host || !live(actor) ||
+            std::find(s.companions.begin(), s.companions.end(), actor) != s.companions.end() ||
+            std::any_of(s.hostAllies.begin(), s.hostAllies.end(), [&](const auto& a){return a.actor == actor;}))
+            return;
+        auto party = inv.call<H>(PED::GET_PED_GROUP_INDEX, actor);
+        if (party.valid() && party == group) return;
+        if ((!party.valid() || party != s.hostGroup) &&
+            !inv.call<bool>(PED::_ARE_BOTH_PEDS_IN_SAME_BUDDY_GROUP, s.host, actor)) return;
+        if (inv.try_call<bool>(PED::_ARE_BOTH_PEDS_IN_SAME_BUDDY_GROUP, s.home, actor) != false) return;
+        const auto population = inv.call<unsigned>(ENTITY::GET_ENTITY_POPULATION_TYPE, actor);
+        s.hostAllies.push_back({actor, party, inv.call<uint64_t>(ENTITY::GET_ENTITY_MODEL, actor),
+                                population >= 1 && population <= 6});
+    };
+    if (s.hostGroup.valid() && s.hostGroup != group) {
+        remember(inv.call<H>(PED::GET_PED_AS_GROUP_LEADER, s.hostGroup));
+        for (int i = 0; i < 8; ++i) remember(inv.call<H>(PED::GET_PED_AS_GROUP_MEMBER, s.hostGroup, i));
+    }
+    alignas(16) uint64_t list[8]{};
+    inv.call<void>(PED::GET_PED_NEARBY_PEDS, s.host, list, -1);
+    H copy[64]{};
+    auto count = copy_nearby(list[0], copy, 64);
+    for (size_t i = 0; i < count; ++i) remember(copy[i]);
+    trace("Possession host allies=" + std::to_string(s.hostAllies.size()));
+}
+
+void detachHostAlly(HostAlly& ally, H home, H party) {
+    const H actor = ally.actor;
+    if (!live(actor) || actor == home || inv.call<uint64_t>(ENTITY::GET_ENTITY_MODEL, actor) != ally.model) return;
+    const bool buddy = inv.call<bool>(PED::_ARE_BOTH_PEDS_IN_SAME_BUDDY_GROUP, home, actor);
+    const bool member = party.valid() && inv.call<bool>(PED::IS_PED_GROUP_MEMBER, actor, party, false);
+    if (!buddy && !member) return;
+    if (buddy) inv.invoke_void(PED::_BUDDY_REMOVE_PED, home, actor);
+    if (member) inv.invoke_void(PED::REMOVE_PED_FROM_GROUP, actor);
+    inv.invoke_void(PED::_CLEAR_BUDDY_BLIP, actor);
+    if (member && ally.party.valid() && ally.party != party && inv.call<bool>(PED::DOES_GROUP_EXIST, ally.party))
+        inv.invoke_void(PED::SET_PED_AS_GROUP_MEMBER, actor, ally.party);
+    if (!ally.redirected && ally.ordinary && !inv.call<bool>(ENTITY::IS_ENTITY_A_MISSION_ENTITY, actor) &&
+        !inv.call<bool>(PED::IS_PED_IN_COMBAT, actor, H{}) &&
+        !inv.call<bool>(PED::IS_PED_IN_ANY_VEHICLE, actor, false, false, false) &&
+        !inv.call<bool>(PED::IS_PED_DEAD_OR_DYING, actor, true)) {
+        ally.redirected = inv.invoke_void(TASK::TASK_FLEE_PED, actor, home, 0, 0);
+    }
+    trace("Possession detached host ally buddy=" + std::to_string(buddy) + " member=" + std::to_string(member));
+}
 
 void checkReleasedHost() {
     auto& r = released;
@@ -78,19 +138,71 @@ void checkReleasedHost() {
     }
     if (first || buddy) inv.invoke_void(PED::_CLEAR_BUDDY_BLIP, r.host);
     H party = inv.call<H>(PED::GET_PED_GROUP_INDEX, r.home);
+    for (auto& ally : r.allies) detachHostAlly(ally, r.home, party);
     const bool member = party.valid() && inv.call<bool>(PED::IS_PED_GROUP_MEMBER, r.host, party, false);
     if (member) inv.invoke_void(PED::REMOVE_PED_FROM_GROUP, r.host);
     if (first || buddy || member)
         trace("Possession release buddy=" + std::to_string(buddy) + " member=" + std::to_string(member));
 }
 
+// Build 1.0.2.1 reads a script list (count at 8, stride at 16, first item at 40).
+// Only the query takes the list. The two single-action setters take a scalar index.
+std::optional<uint64_t> blockedMeleeActions(H actor) {
+    struct alignas(16) ActionList {
+        uint64_t reserved = 0, count = 1, stride = 8, pad[2]{}, action = 0;
+    } query;
+    static_assert(offsetof(ActionList, action) == 40);
+    uint64_t mask = 0;
+    for (unsigned bit = 0; bit < 64; ++bit) {
+        query.action = bit;
+        auto blocked = inv.try_call<bool>(PED::_ARE_PED_MELEE_ACTION_DISABLE_FLAGS_SET, actor, &query);
+        if (!blocked) return std::nullopt;
+        if (*blocked) mask |= uint64_t{1} << bit;
+    }
+    return mask;
+}
+
+void setupSoulCombat() {
+    auto& s = soul;
+    auto blocked = blockedMeleeActions(s.host);
+    if (blocked) {
+        const auto extra = *blocked & ~s.homeBlocked;
+        for (unsigned bit = 0; bit < 64; ++bit) {
+            const auto flag = uint64_t{1} << bit;
+            if ((extra & flag) && inv.invoke_void(PED::_CLEAR_PED_MELEE_ACTION_DISABLE_FLAG, s.host, int(bit)))
+                s.changedActions |= flag;
+        }
+    }
+    if (s.homeStyle && s.homeStyle != s.hostStyle && !s.changedStyle)
+        s.changedStyle = inv.invoke_void(PED::_SET_PED_BRAWLING_STYLE, s.host, s.homeStyle);
+    trace("Possession melee home/host/cleared=" + std::to_string(s.homeBlocked) + "/" +
+          std::to_string(blocked.value_or(0)) + "/" + std::to_string(s.changedActions) +
+          " styles=" + std::to_string(s.homeStyle) + "/" + std::to_string(s.hostStyle));
+}
+
+void restoreSoulCombat() {
+    auto& s = soul;
+    if (s.changedStyle) {
+        if (s.hostStyle) inv.invoke_void(PED::_SET_PED_BRAWLING_STYLE, s.host, s.hostStyle);
+        else inv.invoke_void(PED::_RESET_PED_BRAWLING_STYLE, s.host);
+    }
+    for (unsigned bit = 0; bit < 64; ++bit)
+        if ((s.changedActions & s.originalBlocked) & (uint64_t{1} << bit))
+            inv.invoke_void(PED::_SET_PED_MELEE_ACTION_DISABLE_FLAG, s.host, int(bit));
+}
+
 void enableSoulMelee() {
     if (soul.phase != Possession::Active || !live(soul.host) ||
         inv.call<H>(PLAYER::PLAYER_PED_ID) != soul.host ||
         live(inv.call<H>(PED::GET_VEHICLE_PED_IS_USING, soul.host, false))) return;
+    if (!soul.checkedMelee) {
+        soul.checkedMelee = true;
+        setupSoulCombat();
+    }
     for (const char* action : {"INPUT_ATTACK", "INPUT_MELEE_ATTACK", "INPUT_MELEE_ATTACK_LIGHT",
                                "INPUT_MELEE_ATTACK_HEAVY"})
-        inv.invoke_void(PAD::ENABLE_CONTROL_ACTION, 0, vise::game::joaat32(action), true);
+        for (int groupId : {0, 2})
+            inv.invoke_void(PAD::ENABLE_CONTROL_ACTION, groupId, vise::game::joaat32(action), true);
 }
 
 bool switchBody(H body) {
@@ -121,17 +233,18 @@ std::vector<H> soulEnemies(H target) {
 void sampleHomeDamage() {
     auto& s = soul;
     if (!live(s.home)) return;
-    if (auto hp = inv.try_call<int>(ENTITY::GET_ENTITY_HEALTH, s.home)) {
-        if (!s.homeHit && s.health && *hp < *s.health) {
-            s.homeHit = true;
-            trace("Possession home health fell " + std::to_string(*s.health) + " -> " + std::to_string(*hp));
-        }
-        s.health = hp;
-    }
+    const auto hp = inv.try_call<int>(ENTITY::GET_ENTITY_HEALTH, s.home);
+    const bool fell = hp && s.health && *hp < *s.health;
     const auto source = inv.try_call<H>(ENTITY::GET_LAST_ENTITY_TO_DAMAGE_ENTITY, s.home);
     const bool newSource = s.lastDamageSource && source && source->valid() &&
                            source != s.lastDamageSource && *source != s.home && live(*source);
-    s.lastDamageSource = source;
+    if (fell && !s.homeHit) {
+        s.homeHit = newSource || *hp <= 0;
+        trace("Possession home health fell " + std::to_string(*s.health) + " -> " + std::to_string(*hp) +
+              (newSource ? " with fresh source" : " without fresh source"));
+    }
+    if (hp) s.health = hp;
+    if (source) s.lastDamageSource = source;
     constexpr uint64_t flags[] = {ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED,
                                   ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_VEHICLE};
     for (size_t i = 0; i < std::size(flags); ++i) {
@@ -158,10 +271,12 @@ void endSoulParty(H leader) {
     if (live(s.home))
         inv.invoke_void(PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, s.home, false);
     if (live(s.host) && s.host != leader) {
+        restoreSoulCombat();
         H groupNow = inv.call<H>(PED::GET_PED_GROUP_INDEX, s.host);
         if (groupNow.valid() && groupNow != s.hostGroup)
             inv.invoke_void(PED::REMOVE_PED_FROM_GROUP, s.host);
-        if (s.hostGroup.valid() && s.hostGroup != groupNow)
+        if (s.hostGroup.valid() && s.hostGroup != groupNow && s.hostGroup != party &&
+            inv.call<bool>(PED::DOES_GROUP_EXIST, s.hostGroup))
             inv.invoke_void(PED::SET_PED_AS_GROUP_MEMBER, s.host, s.hostGroup);
         if (s.defaultRelationship)
             inv.invoke_void(PED::SET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH, s.host, s.defaultRelationship);
@@ -219,9 +334,19 @@ void updateSoul(bool finish = false) {
     }
     if (s.phase == Possession::Active && current == s.host) {
         const bool dead = !live(current) || inv.call<bool>(PED::IS_PED_DEAD_OR_DYING, current, true);
-        keepSoulPartyStill();
-        sampleHomeDamage();
-        const bool ending = s.homeHit || finish || s.cancelEntry || dead || now >= s.deadline ||
+        if (!dead) {
+            const auto position = inv.try_call<V>(ENTITY::GET_ENTITY_COORDS, current, true);
+            const float distance = position && is_finite(*position) ? dist3(*position, s.origin) : 0.f;
+            s.outOfRange = !live(s.home) || distance >= Possession::maxDistance;
+            if (s.outOfRange)
+                trace("Possession range end at " + std::to_string(distance) + " m, home loaded=" +
+                      std::to_string(live(s.home)));
+        }
+        if (!s.outOfRange) {
+            keepSoulPartyStill();
+            sampleHomeDamage();
+        }
+        const bool ending = s.outOfRange || s.homeHit || finish || s.cancelEntry || dead || now >= s.deadline ||
                             inv.call<bool>(PLAYER::IS_PLAYER_BEING_ARRESTED, current, true);
         if (!dead && (ending || now >= s.sample)) {
             s.sample = now + .25;
@@ -239,7 +364,7 @@ void updateSoul(bool finish = false) {
         if (!failed) {
             endSoulParty(current);
             if (s.unrelated) {
-                released = {current, s.host, 0, now + 2., s.homeHadBuddyGroup};
+                released = {current, s.host, 0, now + 5., s.homeHadBuddyGroup, s.hostAllies};
                 checkReleasedHost();
             }
             restoreWanted(s.home, s.homeWanted);
@@ -280,9 +405,9 @@ void updateSoul(bool finish = false) {
             trace("Possession return wanted home/host: " + std::to_string(wanted(s.home)) + "/" +
                   std::to_string(live(s.host) ? wanted(s.host) : -1));
         }
-        const bool homeHit = s.homeHit;
+        const bool homeHit = s.homeHit, outOfRange = s.outOfRange;
         s = {};
-        toast(failed ? "接管未生效" : homeHit ? "本体受击，已返回" : "已返回本体");
+        toast(failed ? "接管未生效" : outOfRange ? "超范围，已返回" : homeHit ? "本体受击，已返回" : "已返回本体");
         return;
     }
     if (live(current) && current != s.host && current != s.home) {
@@ -331,8 +456,12 @@ void startSoul(H target) {
             return;
         }
     }
+    const bool sameReleasedHost = live(target) && previousHost.entity == target &&
+                                  now <= previousHost.expires &&
+                                  previousHost.model == inv.call<uint64_t>(ENTITY::GET_ENTITY_MODEL, target);
     if (!live(target) || target == ped || !inv.call<bool>(ENTITY::IS_ENTITY_A_PED, target) ||
-        !inv.call<bool>(PED::IS_PED_HUMAN, target) || inv.call<bool>(PED::IS_PED_A_PLAYER, target) ||
+        !inv.call<bool>(PED::IS_PED_HUMAN, target) ||
+        (!sameReleasedHost && inv.call<bool>(PED::IS_PED_A_PLAYER, target)) ||
         inv.call<bool>(PED::IS_PED_DEAD_OR_DYING, target, true)) {
         toast("请瞄准路人或车辆");
         return;
@@ -340,7 +469,11 @@ void startSoul(H target) {
     if (!vehicle.valid())
         vehicle = inv.call<H>(PED::GET_VEHICLE_PED_IS_USING, target, false);
     if (!live(vehicle)) vehicle = {};
-    if (group.valid() && inv.call<bool>(PED::IS_PED_GROUP_MEMBER, target, group, false)) {
+    const bool formerAlly = released.home == ped && now <= released.until &&
+        std::any_of(released.allies.begin(), released.allies.end(), [&](const HostAlly& ally) {
+            return ally.ordinary && ally.actor == target && ally.model == inv.call<uint64_t>(ENTITY::GET_ENTITY_MODEL, target);
+        });
+    if (!sameReleasedHost && !formerAlly && group.valid() && inv.call<bool>(PED::IS_PED_GROUP_MEMBER, target, group, false)) {
         toast("无法接管同行队友");
         return;
     }
@@ -369,9 +502,7 @@ void startSoul(H target) {
         toast("高度紧张，无法上身");
         return;
     }
-    const bool sameReleasedHost = previousHost.entity == target && now <= previousHost.expires &&
-                                  previousHost.model == inv.call<uint64_t>(ENTITY::GET_ENTITY_MODEL, target);
-    if (identity || population < 1 || (population > 6 && !(population == 8 && sameReleasedHost))) {
+    if (identity || ((population < 1 || population > 6) && !sameReleasedHost && !formerAlly)) {
         toast("剧情或场景角色无法接管");
         return;
     }
@@ -392,15 +523,27 @@ void startSoul(H target) {
         toast("无法确认本体，已取消");
         return;
     }
+    const auto origin = inv.try_call<V>(ENTITY::GET_ENTITY_COORDS, ped, true);
+    const auto hostPosition = inv.try_call<V>(ENTITY::GET_ENTITY_COORDS, target, true);
+    if (!origin || !hostPosition || !is_finite(*origin) || !is_finite(*hostPosition) ||
+        dist3(*origin, *hostPosition) >= Possession::maxDistance) {
+        toast("目标超范围");
+        return;
+    }
     soul = {};
+    soul.origin = *origin;
     soul.phase = Possession::Entering;
     soul.home = ped;
     released = {};
     soul.host = target;
+    soul.homeStyle = inv.call<uint32_t>(PED::_GET_PED_BRAWLING_STYLE, ped);
+    soul.hostStyle = inv.call<uint32_t>(PED::_GET_PED_BRAWLING_STYLE, target);
+    const auto original = blockedMeleeActions(target);
+    soul.originalBlocked = original.value_or(0);
+    soul.homeBlocked = original ? blockedMeleeActions(ped).value_or(UINT64_MAX) : UINT64_MAX;
     soul.hostModel = inv.call<uint64_t>(ENTITY::GET_ENTITY_MODEL, target);
     soul.homeHadBuddyGroup = inv.try_call<bool>(PED::_HAS_BUDDY_GROUP, ped) != false;
-    soul.unrelated = inv.try_call<bool>(PED::_ARE_BOTH_PEDS_IN_SAME_BUDDY_GROUP, ped, target) == false &&
-                     inv.try_call<bool>(PED::_HAS_BUDDY_GROUP, target) == false;
+    soul.unrelated = inv.try_call<bool>(PED::_ARE_BOTH_PEDS_IN_SAME_BUDDY_GROUP, ped, target) == false;
     soul.hostGroup = inv.call<H>(PED::GET_PED_GROUP_INDEX, target);
     soul.relationship = inv.call<uint32_t>(PED::GET_PED_RELATIONSHIP_GROUP_HASH, target);
     soul.defaultRelationship = inv.call<uint32_t>(PED::GET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH, target);
@@ -414,6 +557,7 @@ void startSoul(H target) {
                 soul.companions.push_back(ally);
         }
     }
+    rememberHostAllies();
     soul.record = record;
     soul.character = character;
     soul.homeModel = inv.call<uint64_t>(ENTITY::GET_ENTITY_MODEL, ped);
